@@ -1,8 +1,15 @@
-import { Request } from 'express'
+import type { Request, RequestHandler, Response } from 'express'
 import jwt from 'jsonwebtoken'
-import { AccountBookJwtPayload } from '../model/accountBookUser'
+import type { AccountBookJwtPayload } from '../model/accountBookUser'
 
-export const accountBookSessionCheck = async (req: Request) => {
+import { ACCOUNT_BOOK_SESSION_AUDIENCE } from '../router/accountBook/constants'
+
+type AccountBookSession = { user: AccountBookJwtPayload; token: string }
+
+export const getAccountBookSession = (res: Response) =>
+  res.locals.accountBookSession as AccountBookSession | undefined
+
+export const accountBookSessionCheck = async (req: Request, res: Response) => {
   const secret = process.env.GOOGLE_SECRET
 
   if (!secret) {
@@ -16,16 +23,17 @@ export const accountBookSessionCheck = async (req: Request) => {
       const bearerToken = authHeader.substring(7)
       const decoded = jwt.verify(bearerToken, secret, {
         issuer: 'express_goyoung2',
-        audience: 'account_book_app',
-      }) as AccountBookJwtPayload & jwt.JwtPayload
+        algorithms: ['HS256'],
+        audience: ACCOUNT_BOOK_SESSION_AUDIENCE,
+      })
 
-      if (decoded.email) {
+      if (typeof decoded !== 'string' && typeof decoded.email === 'string' && decoded.email) {
         const decodedUser: AccountBookJwtPayload = {
           email: decoded.email,
           name: decoded.name,
           picture: decoded.picture,
         }
-        req.body = { ...req.body, decodedUser, token: bearerToken }
+        res.locals.accountBookSession = { user: decodedUser, token: bearerToken }
         console.info(
           `[tokenCheck] ${decoded.name}, ${decoded.email}, ${req.ip}, ${req.url}`
         )
@@ -38,4 +46,12 @@ export const accountBookSessionCheck = async (req: Request) => {
   } else {
     console.info(`[noToken] ${req.ip}, ${req.url}`)
   }
+}
+
+export const requireAccountBookSession: RequestHandler = (_req, res, next) => {
+  if (!getAccountBookSession(res)) {
+    res.status(401).json({ error: 'Authentication required' })
+    return
+  }
+  next()
 }

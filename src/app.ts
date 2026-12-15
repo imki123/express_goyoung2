@@ -46,7 +46,7 @@ app.use(/^\/memo/, async (req, res, next) => {
 
 app.use(/^\/accountBook/, async (req, res, next) => {
   try {
-    await accountBookSessionCheck(req)
+    await accountBookSessionCheck(req, res)
     next()
   } catch (error) {
     logProcessError('[accountBookMiddleware] Error:', error)
