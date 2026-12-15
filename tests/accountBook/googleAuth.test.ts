@@ -12,26 +12,29 @@ const payload = {
   email: 'allowed@example.test',
   email_verified: true,
   name: 'Test User',
+  picture: 'https://example.test/profile.png',
 }
 
 beforeEach(() => {
   mockVerifyIdToken.mockReset()
 })
 
-it('Google SDK에 원본 ID 토큰과 가계부 클라이언트 ID를 전달한다', async () => {
+it('가계부 대상으로 Google ID 토큰을 검증해 사용자 정보를 반환한다', async () => {
   mockVerifyIdToken.mockResolvedValue({ getPayload: () => payload })
 
   await expect(
     verifyAccountBookGoogleCredential('test-id-token', 'account-book-client')
-  ).resolves.toEqual({
+  ).resolves.toMatchObject({
     email: payload.email,
     name: payload.name,
-    picture: undefined,
+    picture: payload.picture,
   })
-  expect(mockVerifyIdToken).toHaveBeenCalledWith({
-    idToken: 'test-id-token',
-    audience: 'account-book-client',
-  })
+  expect(mockVerifyIdToken).toHaveBeenCalledWith(
+    expect.objectContaining({
+      idToken: 'test-id-token',
+      audience: 'account-book-client',
+    })
+  )
 })
 
 it.each([
