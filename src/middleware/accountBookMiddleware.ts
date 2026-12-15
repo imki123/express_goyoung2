@@ -1,41 +1,49 @@
-import { Request } from 'express'
+import type { RequestHandler, Response } from 'express'
 import jwt from 'jsonwebtoken'
-import { AccountBookJwtPayload } from '../model/accountBookUser'
+import type { AccountBookJwtPayload } from '../model/accountBookUser'
+import { ACCOUNT_BOOK_SESSION_AUDIENCE } from '../router/accountBook/constants'
 
-export const accountBookSessionCheck = async (req: Request) => {
+type AccountBookSession = { user: AccountBookJwtPayload; token: string }
+
+export const getAccountBookSession = (res: Response) =>
+  res.locals.accountBookSession as AccountBookSession | undefined
+
+export const readAccountBookSession: RequestHandler = (req, res, next) => {
   const secret = process.env.GOOGLE_SECRET
+  const authorization = req.headers.authorization
 
-  if (!secret) {
-    console.error('GOOGLE_SECRET 환경변수가 설정되지 않았습니다.')
+  if (secret && authorization?.startsWith('Bearer ')) {
+    const token = authorization.slice(7)
+    try {
+      const decoded = jwt.verify(token, secret, {
+        algorithms: ['HS256'],
+        issuer: 'express_goyoung2',
+        audience: ACCOUNT_BOOK_SESSION_AUDIENCE,
+      })
+
+      if (typeof decoded !== 'string' && typeof decoded.email === 'string') {
+        res.locals.accountBookSession = {
+          token,
+          user: {
+            email: decoded.email,
+            name: decoded.name,
+            picture: decoded.picture,
+          },
+        }
+      }
+    } catch {
+      // A missing, expired, or invalid session must not authorize the request.
+    }
+  }
+
+  next()
+}
+
+export const requireAccountBookSession: RequestHandler = (_req, res, next) => {
+  if (!getAccountBookSession(res)) {
+    res.status(401).json({ error: 'Authentication required' })
     return
   }
 
-  const authHeader = req.headers.authorization
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const bearerToken = authHeader.substring(7)
-      const decoded = jwt.verify(bearerToken, secret, {
-        issuer: 'express_goyoung2',
-        audience: 'account_book_app',
-      }) as AccountBookJwtPayload & jwt.JwtPayload
-
-      if (decoded.email) {
-        const decodedUser: AccountBookJwtPayload = {
-          email: decoded.email,
-          name: decoded.name,
-          picture: decoded.picture,
-        }
-        req.body = { ...req.body, decodedUser, token: bearerToken }
-        console.info(
-          `[tokenCheck] ${decoded.name}, ${decoded.email}, ${req.ip}, ${req.url}`
-        )
-      } else {
-        console.info(`[invalidJwt] ${req.ip}, ${req.url}`)
-      }
-    } catch (err) {
-      console.error(`tokenCheck error: ${req.ip}, ${req.url}, ${err}`)
-    }
-  } else {
-    console.info(`[noToken] ${req.ip}, ${req.url}`)
-  }
+  next()
 }

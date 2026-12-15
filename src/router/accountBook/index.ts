@@ -2,6 +2,10 @@ import { Router } from 'express'
 import sheetRouter from './sheet'
 import typeRouter from './type'
 import userRouter from './user'
+import {
+  readAccountBookSession,
+  requireAccountBookSession,
+} from '../../middleware/accountBookMiddleware'
 
 const accountBookRouter = Router()
 const urls = {
@@ -13,8 +17,9 @@ const urls = {
 accountBookRouter.get(urls.root, (req, res) => {
   res.send(urls)
 })
+accountBookRouter.use(readAccountBookSession)
 accountBookRouter.use(urls.user, userRouter)
-accountBookRouter.use(urls.sheet, sheetRouter)
-accountBookRouter.use(urls.type, typeRouter)
+accountBookRouter.use(urls.sheet, requireAccountBookSession, sheetRouter)
+accountBookRouter.use(urls.type, requireAccountBookSession, typeRouter)
 
 export default accountBookRouter
