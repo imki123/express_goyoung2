@@ -1,13 +1,10 @@
 import { Router } from 'express'
 import jwt from 'jsonwebtoken'
 import { cookieOptions } from '../../cookie'
-import {
-  ACCOUNT_BOOK_ACCESS_TOKEN,
-  ACCOUNT_BOOK_SESSION_AUDIENCE,
-} from './constants'
+import { ACCOUNT_BOOK_ACCESS_TOKEN, ACCOUNT_BOOK_SESSION_AUDIENCE } from './constants'
 import type { AccountBookJwtPayload } from '../../model/accountBookUser'
 import { getAccountBookSession } from '../../middleware/accountBookMiddleware'
-import { verifyGoogleCredential } from '../memo/googleAuth'
+import { verifyAccountBookGoogleCredential } from './googleAuth'
 import { logProcessError } from '../../processErrorLogger'
 
 const userRouter = Router()
@@ -19,11 +16,13 @@ const urls = {
   logout: '/logout',
 }
 
-const isAuthorizedEmail = (email: string) =>
-  (process.env.ALLOWED_EMAIL_FOR_ACCOUNT_BOOK ?? '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .includes(email)
+const isAuthorizedEmail = (email: string) => {
+  const allowedEmails = process.env.ALLOWED_EMAIL_FOR_ACCOUNT_BOOK?.split(',')
+  console.info('## allowedEmails:', allowedEmails)
+  console.info('## isAuthorizedEmail:', email)
+
+  return allowedEmails?.includes(email)
+}
 
 userRouter.post(urls.login, async (req, res) => {
   const credential: unknown = req.body?.credential
@@ -39,9 +38,9 @@ userRouter.post(urls.login, async (req, res) => {
       .json({ error: 'Server authentication configuration is missing' })
   }
 
-  let identity: Awaited<ReturnType<typeof verifyGoogleCredential>>
+  let identity: Awaited<ReturnType<typeof verifyAccountBookGoogleCredential>>
   try {
-    identity = await verifyGoogleCredential(credential, googleClientId)
+    identity = await verifyAccountBookGoogleCredential(credential, googleClientId)
   } catch {
     return res.status(401).json({ error: 'Invalid Google credential' })
   }
@@ -49,37 +48,42 @@ userRouter.post(urls.login, async (req, res) => {
     return res.status(401).json({ error: 'Invalid Google credential' })
   }
 
-  if (!isAuthorizedEmail(identity.email)) {
-    return res.status(403).json({ error: 'Email not authorized' })
-  }
-
   try {
-    const user: AccountBookJwtPayload = {
-      email: identity.email,
-      name: identity.name,
-      picture: identity.picture,
+    if (!isAuthorizedEmail(identity.email)) {
+      return res.send('email error')
     }
-    const token = jwt.sign(user, secret, {
+    const userPayload: AccountBookJwtPayload = identity
+    const token = jwt.sign(userPayload, secret, {
       algorithm: 'HS256',
       issuer: 'express_goyoung2',
       audience: ACCOUNT_BOOK_SESSION_AUDIENCE,
       expiresIn: '60d',
     })
-    return res.json({ token, ...user })
+    return res.send({ token, ...userPayload })
   } catch (error) {
     logProcessError('[accountBookLogin] Error:', error)
     return res.status(500).json({ error: 'Unable to issue session' })
   }
 })
 
-userRouter.post(urls.checkToken, (_req, res) => {
-  const session = getAccountBookSession(res)
-  return res.send(session ? { ...session.user, token: session.token } : false)
+userRouter.post(urls.checkToken, async (_req, res) => {
+  try {
+    const session = getAccountBookSession(res)
+    if (session) {
+      res.send({ ...session.user, token: session.token })
+    } else {
+      console.error('/checkToken: No decodedUser!!')
+      res.send(false)
+    }
+  } catch (e) {
+    logProcessError('/checkToken error:', e)
+    res.status(500).send(e)
+  }
 })
 
 const tokenBlacklist: string[] = []
 
-userRouter.post(urls.logout, async (req, res) => {
+userRouter.post(urls.logout, async (_req, res) => {
   try {
     const token = getAccountBookSession(res)?.token
     if (token && !tokenBlacklist.includes(token)) {
@@ -95,11 +99,17 @@ userRouter.post(urls.logout, async (req, res) => {
   }
 })
 
-userRouter.get(urls.root, (_req, res) => {
-  const session = getAccountBookSession(res)
-  if (!session)
-    return res.status(401).json({ error: 'Authentication required' })
-  return res.json(session.user)
+userRouter.get(urls.root, async (_req, res) => {
+  try {
+    const decodedUser = getAccountBookSession(res)?.user
+    if (decodedUser) {
+      res.send(decodedUser)
+    } else {
+      res.status(403).send({ error: '인증이 필요합니다.' })
+    }
+  } catch (e) {
+    res.status(500).send(e)
+  }
 })
 
 export default userRouter

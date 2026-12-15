@@ -9,6 +9,7 @@ import memoRouter from './router/memo'
 import { sessionCheck } from './middleware/memoMiddleware'
 
 import accountBookRouter from './router/accountBook'
+import { accountBookSessionCheck } from './middleware/accountBookMiddleware'
 import { catbookRouter } from './router/catbook'
 import { startDatabase } from './database'
 import { startPreventSleep } from './preventSleep'
@@ -39,6 +40,16 @@ app.use(/^\/memo/, async (req, res, next) => {
     next()
   } catch (error) {
     logProcessError('[memoMiddleware] Error:', error)
+    res.status(500).json({ error: 'Internal server error' })
+  }
+})
+
+app.use(/^\/accountBook/, async (req, res, next) => {
+  try {
+    await accountBookSessionCheck(req, res)
+    next()
+  } catch (error) {
+    logProcessError('[accountBookMiddleware] Error:', error)
     res.status(500).json({ error: 'Internal server error' })
   }
 })

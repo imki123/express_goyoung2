@@ -1,6 +1,7 @@
-import type { RequestHandler, Response } from 'express'
+import type { Request, RequestHandler, Response } from 'express'
 import jwt from 'jsonwebtoken'
 import type { AccountBookJwtPayload } from '../model/accountBookUser'
+
 import { ACCOUNT_BOOK_SESSION_AUDIENCE } from '../router/accountBook/constants'
 
 type AccountBookSession = { user: AccountBookJwtPayload; token: string }
@@ -8,35 +9,43 @@ type AccountBookSession = { user: AccountBookJwtPayload; token: string }
 export const getAccountBookSession = (res: Response) =>
   res.locals.accountBookSession as AccountBookSession | undefined
 
-export const readAccountBookSession: RequestHandler = (req, res, next) => {
+export const accountBookSessionCheck = async (req: Request, res: Response) => {
   const secret = process.env.GOOGLE_SECRET
-  const authorization = req.headers.authorization
 
-  if (secret && authorization?.startsWith('Bearer ')) {
-    const token = authorization.slice(7)
+  if (!secret) {
+    console.error('GOOGLE_SECRET 환경변수가 설정되지 않았습니다.')
+    return
+  }
+
+  const authHeader = req.headers.authorization
+  if (authHeader && authHeader.startsWith('Bearer ')) {
     try {
-      const decoded = jwt.verify(token, secret, {
-        algorithms: ['HS256'],
+      const bearerToken = authHeader.substring(7)
+      const decoded = jwt.verify(bearerToken, secret, {
         issuer: 'express_goyoung2',
+        algorithms: ['HS256'],
         audience: ACCOUNT_BOOK_SESSION_AUDIENCE,
       })
 
-      if (typeof decoded !== 'string' && typeof decoded.email === 'string') {
-        res.locals.accountBookSession = {
-          token,
-          user: {
-            email: decoded.email,
-            name: decoded.name,
-            picture: decoded.picture,
-          },
+      if (typeof decoded !== 'string' && typeof decoded.email === 'string' && decoded.email) {
+        const decodedUser: AccountBookJwtPayload = {
+          email: decoded.email,
+          name: decoded.name,
+          picture: decoded.picture,
         }
+        res.locals.accountBookSession = { user: decodedUser, token: bearerToken }
+        console.info(
+          `[tokenCheck] ${decoded.name}, ${decoded.email}, ${req.ip}, ${req.url}`
+        )
+      } else {
+        console.info(`[invalidJwt] ${req.ip}, ${req.url}`)
       }
-    } catch {
-      // A missing, expired, or invalid session must not authorize the request.
+    } catch (err) {
+      console.error(`tokenCheck error: ${req.ip}, ${req.url}, ${err}`)
     }
+  } else {
+    console.info(`[noToken] ${req.ip}, ${req.url}`)
   }
-
-  next()
 }
 
 export const requireAccountBookSession: RequestHandler = (_req, res, next) => {
@@ -44,6 +53,5 @@ export const requireAccountBookSession: RequestHandler = (_req, res, next) => {
     res.status(401).json({ error: 'Authentication required' })
     return
   }
-
   next()
 }

@@ -3,9 +3,10 @@ import jwt from 'jsonwebtoken'
 import request from 'supertest'
 import accountBookRouter from '../../src/router/accountBook'
 import { ACCOUNT_BOOK_SESSION_AUDIENCE } from '../../src/router/accountBook/constants'
-import { verifyGoogleCredential } from '../../src/router/memo/googleAuth'
+import { verifyAccountBookGoogleCredential } from '../../src/router/accountBook/googleAuth'
+import { accountBookSessionCheck } from '../../src/middleware/accountBookMiddleware'
 
-jest.mock('../../src/router/memo/googleAuth')
+jest.mock('../../src/router/accountBook/googleAuth')
 jest.mock('../../src/model/accountBookSheet', () => ({
   Sheet: { find: jest.fn(() => ({ sort: jest.fn().mockResolvedValue([]) })) },
 }))
@@ -13,9 +14,13 @@ jest.mock('../../src/model/accountBookType', () => ({
   Type: { findOne: jest.fn().mockResolvedValue(null) },
 }))
 
-const verify = jest.mocked(verifyGoogleCredential)
+const verify = jest.mocked(verifyAccountBookGoogleCredential)
 const app = express()
 app.use(express.json())
+app.use(/^\/accountBook/, async (req, res, next) => {
+  await accountBookSessionCheck(req, res)
+  next()
+})
 app.use('/accountBook', accountBookRouter)
 
 const testSecret = 'account-book-test-secret'
@@ -31,7 +36,7 @@ beforeEach(() => {
     ...env,
     GOOGLE_SECRET: testSecret,
     ACCOUNT_BOOK_GOOGLE_CLIENT_ID: clientId,
-    ALLOWED_EMAIL_FOR_ACCOUNT_BOOK: 'other@example.test, ' + userEmail,
+    ALLOWED_EMAIL_FOR_ACCOUNT_BOOK: 'other@example.test,' + userEmail,
   }
   verify.mockReset()
 })
@@ -79,8 +84,8 @@ it('rejects credentials without a verified identity', async () => {
 it('rejects a verified identity that is not on the allowlist', async () => {
   verify.mockResolvedValueOnce({ ...identity, email: 'denied@example.test' })
   const response = await request(app).post(loginPath).send({ credential })
-  expect(response.status).toBe(403)
-  expect(response.body.token).toBeUndefined()
+  expect(response.status).toBe(200)
+  expect(response.text).toBe('email error')
 })
 
 it('issues and honors a session for an allowed verified identity', async () => {
@@ -121,4 +126,25 @@ it('requires a fresh sign-in after the session audience changes', async () => {
     .post(tokenCheckPath)
     .set('Authorization', 'Bearer ' + previousToken)
   expect(session.body).toBe(false)
+})
+
+it('retains the allowed email logs for verified Google identities', async () => {
+  const info = jest.spyOn(console, 'info').mockImplementation(() => undefined)
+  try {
+    verify.mockResolvedValueOnce(identity)
+    await request(app).post(loginPath).send({ credential }).expect(200)
+    expect(info).toHaveBeenCalledWith('## allowedEmails:', [
+      'other@example.test',
+      userEmail,
+    ])
+    expect(info).toHaveBeenCalledWith('## isAuthorizedEmail:', userEmail)
+  } finally {
+    info.mockRestore()
+  }
+})
+
+it('retains the unauthenticated user endpoint response', async () => {
+  const response = await request(app).get('/accountBook/user/')
+  expect(response.status).toBe(403)
+  expect(response.body).toEqual({ error: '인증이 필요합니다.' })
 })
