@@ -18,7 +18,7 @@ beforeEach(() => {
   mockVerifyIdToken.mockReset()
 })
 
-it('verifies the credential for the configured account-book audience', async () => {
+it('Google SDK에 원본 ID 토큰과 가계부 클라이언트 ID를 전달한다', async () => {
   mockVerifyIdToken.mockResolvedValue({ getPayload: () => payload })
 
   await expect(
@@ -34,9 +34,14 @@ it('verifies the credential for the configured account-book audience', async () 
   })
 })
 
-it('rejects an identity without a verified email', async () => {
+it.each([
+  ['페이로드가 없음', undefined],
+  ['사용자 식별자가 비어 있음', { ...payload, sub: '' }],
+  ['이메일이 비어 있음', { ...payload, email: '' }],
+  ['이메일이 검증되지 않음', { ...payload, email_verified: false }],
+])('사용자 정보로 인정하지 않는다: %s', async (_condition, googlePayload) => {
   mockVerifyIdToken.mockResolvedValue({
-    getPayload: () => ({ ...payload, email_verified: false }),
+    getPayload: () => googlePayload,
   })
 
   await expect(

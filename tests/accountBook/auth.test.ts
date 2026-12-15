@@ -47,19 +47,18 @@ afterEach(() => {
 
 const identity = {
   email: userEmail,
-  sub: 'test-subject',
-  email_verified: true,
   name: 'Test User',
-}
+  picture: undefined,
+} satisfies NonNullable<Awaited<ReturnType<typeof verifyAccountBookGoogleCredential>>>
 
-it('requires a Google credential before calling the verifier', async () => {
+it('Google ID 토큰이 없으면 검증을 호출하지 않고 400을 반환한다', async () => {
   const response = await request(app).post(loginPath).send({})
   expect(response.status).toBe(400)
   expect(response.body.token).toBeUndefined()
   expect(verify).not.toHaveBeenCalled()
 })
 
-it('fails closed when the account-book client ID is missing', async () => {
+it('가계부 Google 클라이언트 ID가 없으면 세션을 발급하지 않는다', async () => {
   delete process.env.ACCOUNT_BOOK_GOOGLE_CLIENT_ID
   const response = await request(app).post(loginPath).send({ credential })
   expect(response.status).toBe(500)
@@ -67,28 +66,28 @@ it('fails closed when the account-book client ID is missing', async () => {
   expect(verify).not.toHaveBeenCalled()
 })
 
-it('rejects a credential rejected by Google verification', async () => {
+it('Google 검증에서 오류가 나면 401을 반환하고 세션을 발급하지 않는다', async () => {
   verify.mockRejectedValueOnce(new Error('invalid credential fixture'))
   const response = await request(app).post(loginPath).send({ credential })
   expect(response.status).toBe(401)
   expect(response.body.token).toBeUndefined()
 })
 
-it('rejects credentials without a verified identity', async () => {
+it('Google 검증 결과에 확인된 사용자 정보가 없으면 세션을 발급하지 않는다', async () => {
   verify.mockResolvedValueOnce(null)
   const response = await request(app).post(loginPath).send({ credential })
   expect(response.status).toBe(401)
   expect(response.body.token).toBeUndefined()
 })
 
-it('rejects a verified identity that is not on the allowlist', async () => {
+it('검증된 이메일도 허용 목록에 없으면 기존 이메일 오류 응답을 반환한다', async () => {
   verify.mockResolvedValueOnce({ ...identity, email: 'denied@example.test' })
   const response = await request(app).post(loginPath).send({ credential })
   expect(response.status).toBe(200)
   expect(response.text).toBe('email error')
 })
 
-it('issues and honors a session for an allowed verified identity', async () => {
+it('허용된 이메일에 세션을 발급하고 세션 확인과 시트·카테고리 조회를 허용한다', async () => {
   verify.mockResolvedValueOnce(identity)
   const response = await request(app).post(loginPath).send({ credential })
   expect(verify).toHaveBeenCalledWith(credential, clientId)
@@ -108,16 +107,24 @@ it('issues and honors a session for an allowed verified identity', async () => {
     .set('Authorization', 'Bearer ' + token)
   expect(sheets.status).toBe(200)
   expect(sheets.body).toEqual([])
+
+  await request(app)
+    .get('/accountBook/type')
+    .set('Authorization', 'Bearer ' + token)
+    .expect(204)
 })
 
-it('requires a valid session for sheet and category access', async () => {
-  const sheetResponse = await request(app).get('/accountBook/sheet')
-  const typeResponse = await request(app).get('/accountBook/type')
-  expect(sheetResponse.status).toBe(401)
-  expect(typeResponse.status).toBe(401)
+it('세션이 없으면 시트·카테고리의 조회와 수정을 거절한다', async () => {
+  await request(app).get('/accountBook/sheet').expect(401)
+  await request(app).get('/accountBook/type').expect(401)
+  await request(app)
+    .patch('/accountBook/sheet/1')
+    .send({ name: '테스트' })
+    .expect(401)
+  await request(app).patch('/accountBook/type').send({ types: [] }).expect(401)
 })
 
-it('requires a fresh sign-in after the session audience changes', async () => {
+it('이전 대상 값으로 발급한 가계부 세션은 세션 확인을 통과하지 못한다', async () => {
   const previousToken = jwt.sign({ email: userEmail }, testSecret, {
     issuer: 'express_goyoung2',
     audience: 'account_book_app',
@@ -128,7 +135,20 @@ it('requires a fresh sign-in after the session audience changes', async () => {
   expect(session.body).toBe(false)
 })
 
-it('retains the allowed email logs for verified Google identities', async () => {
+it('만료된 가계부 세션으로는 시트를 조회할 수 없다', async () => {
+  const expiredToken = jwt.sign({ email: userEmail }, testSecret, {
+    issuer: 'express_goyoung2',
+    audience: ACCOUNT_BOOK_SESSION_AUDIENCE,
+    expiresIn: -1,
+  })
+
+  await request(app)
+    .get('/accountBook/sheet')
+    .set('Authorization', 'Bearer ' + expiredToken)
+    .expect(401)
+})
+
+it('검증된 이메일의 허용 여부를 확인할 때 기존 콘솔 로그를 남긴다', async () => {
   const info = jest.spyOn(console, 'info').mockImplementation(() => undefined)
   try {
     verify.mockResolvedValueOnce(identity)
@@ -143,7 +163,7 @@ it('retains the allowed email logs for verified Google identities', async () => 
   }
 })
 
-it('retains the unauthenticated user endpoint response', async () => {
+it('세션 없이 사용자 정보를 요청하면 기존 403 응답을 반환한다', async () => {
   const response = await request(app).get('/accountBook/user/')
   expect(response.status).toBe(403)
   expect(response.body).toEqual({ error: '인증이 필요합니다.' })
