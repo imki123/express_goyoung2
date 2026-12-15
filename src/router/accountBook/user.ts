@@ -1,11 +1,10 @@
 import { Router } from 'express'
 import jwt from 'jsonwebtoken'
 import { cookieOptions } from '../../cookie'
-import { ACCOUNT_BOOK_ACCESS_TOKEN } from './constants'
-import {
-  AccountBookJwtPayload,
-  AccountBookUserDocument,
-} from '../../model/accountBookUser'
+import { ACCOUNT_BOOK_ACCESS_TOKEN, ACCOUNT_BOOK_SESSION_AUDIENCE } from './constants'
+import type { AccountBookJwtPayload } from '../../model/accountBookUser'
+import { getAccountBookSession } from '../../middleware/accountBookMiddleware'
+import { verifyAccountBookGoogleCredential } from './googleAuth'
 import { logProcessError } from '../../processErrorLogger'
 
 const userRouter = Router()
@@ -26,43 +25,52 @@ const isAuthorizedEmail = (email: string) => {
 }
 
 userRouter.post(urls.login, async (req, res) => {
+  const credential: unknown = req.body?.credential
+  if (typeof credential !== 'string' || !credential.trim()) {
+    return res.status(400).json({ error: 'Google credential required' })
+  }
+
+  const secret = process.env.GOOGLE_SECRET
+  const googleClientId = process.env.ACCOUNT_BOOK_GOOGLE_CLIENT_ID?.trim()
+  if (!secret || !googleClientId) {
+    return res
+      .status(500)
+      .json({ error: 'Server authentication configuration is missing' })
+  }
+
+  let identity: Awaited<ReturnType<typeof verifyAccountBookGoogleCredential>>
   try {
-    const userData = req.body as Partial<AccountBookUserDocument>
-    if (isAuthorizedEmail(userData.email || '')) {
-      const userPayload: AccountBookJwtPayload = {
-        email: userData.email || '',
-        name: userData.name,
-        picture: userData.picture,
-      }
-      const token = jwt.sign(userPayload, process.env.GOOGLE_SECRET || '', {
-        issuer: 'express_goyoung2',
-        audience: 'account_book_app',
-        expiresIn: '60d',
-      })
-      res.send({ token, ...userPayload })
-    } else {
-      res.send('email error')
+    identity = await verifyAccountBookGoogleCredential(credential, googleClientId)
+  } catch {
+    return res.status(401).json({ error: 'Invalid Google credential' })
+  }
+  if (!identity) {
+    return res.status(401).json({ error: 'Invalid Google credential' })
+  }
+
+  try {
+    if (!isAuthorizedEmail(identity.email)) {
+      return res.send('email error')
     }
-  } catch (e) {
-    logProcessError('[accountBookLogin] Error:', e)
-    res.status(500).send(e)
+    const userPayload: AccountBookJwtPayload = identity
+    const token = jwt.sign(userPayload, secret, {
+      algorithm: 'HS256',
+      issuer: 'express_goyoung2',
+      audience: ACCOUNT_BOOK_SESSION_AUDIENCE,
+      expiresIn: '60d',
+    })
+    return res.send({ token, ...userPayload })
+  } catch (error) {
+    logProcessError('[accountBookLogin] Error:', error)
+    return res.status(500).json({ error: 'Unable to issue session' })
   }
 })
 
-userRouter.post(urls.checkToken, async (req, res) => {
+userRouter.post(urls.checkToken, async (_req, res) => {
   try {
-    const decodedUser = req.body?.decodedUser as
-      | AccountBookJwtPayload
-      | undefined
-    const token = req.body?.token
-
-    if (decodedUser) {
-      if (typeof token === 'string') {
-        res.send({ ...decodedUser, token })
-      } else {
-        logProcessError('/checkToken: Token is not a string:', token)
-        res.status(500).send({ error: 'Invalid token format' })
-      }
+    const session = getAccountBookSession(res)
+    if (session) {
+      res.send({ ...session.user, token: session.token })
     } else {
       console.error('/checkToken: No decodedUser!!')
       res.send(false)
@@ -75,10 +83,11 @@ userRouter.post(urls.checkToken, async (req, res) => {
 
 const tokenBlacklist: string[] = []
 
-userRouter.post(urls.logout, async (req, res) => {
+userRouter.post(urls.logout, async (_req, res) => {
   try {
-    if (req.body?.token && !tokenBlacklist.includes(req.body.token)) {
-      tokenBlacklist.push(req.body.token)
+    const token = getAccountBookSession(res)?.token
+    if (token && !tokenBlacklist.includes(token)) {
+      tokenBlacklist.push(token)
       res.clearCookie(ACCOUNT_BOOK_ACCESS_TOKEN, cookieOptions())
       res.send(true)
     } else {
@@ -90,11 +99,9 @@ userRouter.post(urls.logout, async (req, res) => {
   }
 })
 
-userRouter.get(urls.root, async (req, res) => {
+userRouter.get(urls.root, async (_req, res) => {
   try {
-    const decodedUser = req.body?.decodedUser as
-      | AccountBookJwtPayload
-      | undefined
+    const decodedUser = getAccountBookSession(res)?.user
     if (decodedUser) {
       res.send(decodedUser)
     } else {
